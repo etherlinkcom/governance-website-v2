@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/trilitech/service-catalog/main/schema/catalog-info.schema.json
+# Service catalog entry (RFC-26061). Only the indexer (apps/indexer) is listed;
+# the frontend is not in the catalog yet.
+# Deployed by a Cloud Build trigger created from Cloud Run (no deploy config in this repo).
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: etherlink-governance-v2-indexer
+  title: Etherlink governance indexer
+  description: Indexes Etherlink governance data on Tezos mainnet from TzKT and RPC into MySQL for the governance website.
+  annotations:
+    github.com/project-slug: etherlinkcom/governance-website-v2
+    tezos.com/slack-channel: "#app-blockchain-infrastructure"
+    # InfraMonitor's governance indexer check pages External Infra Monitoring.
+    # Its GCP alerts (5xx, logged error) page Internal Infra Monitoring (PUI0Q6G).
+    pagerduty.com/service-id: PKURADE # External Infra Monitoring
+    # Tier 2: the governance website shows stale data if it stops; no funds involved.
+    tezos.com/tier: "2"
+  links:
+    # No runbook yet.
+    # No dashboard yet.
+    # No postmortems yet.
+    - type: ci
+      title: Cloud Build (deploy)
+      url: https://console.cloud.google.com/cloud-build/builds?project=etherlink-infra-dev-6204
+spec:
+  type: service
+  lifecycle: production
+  owner: group:blockchain-infra
+  deployments:
+    # Cloud Scheduler jobs etherlink-governance-v2-indexer and -listener call it every 10 minutes.
+    - provider: gcp
+      environment: production
+      network: mainnet
+      account: etherlink-infra-dev-6204
+      region: europe-west2
+      runtime: cloud-run
+      console: https://console.cloud.google.com/run/detail/europe-west2/etherlink-governance-v2-indexer/metrics?project=etherlink-infra-dev-6204
