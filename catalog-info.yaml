@@ -11,6 +11,8 @@ metadata:
   annotations:
     github.com/project-slug: etherlinkcom/governance-website-v2
     tezos.com/slack-channel: "#app-blockchain-infrastructure"
+    # InfraMonitor's governance indexer check pages External Infra Monitoring.
+    # Its GCP alerts (5xx, logged error) page Internal Infra Monitoring (PUI0Q6G).
     pagerduty.com/service-id: PKURADE # External Infra Monitoring
     # Tier 2: the governance website shows stale data if it stops; no funds involved.
     tezos.com/tier: "2"
