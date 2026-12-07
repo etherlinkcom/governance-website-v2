@@ -18,8 +18,12 @@ metadata:
     tezos.com/tier: "2"
   links:
     # No runbook yet.
-    # No dashboard yet.
-    # No postmortems yet.
+    - type: dashboard
+      title: Cloud Run metrics
+      url: https://console.cloud.google.com/run/detail/europe-west2/etherlink-governance-v2-indexer/metrics?project=etherlink-infra-dev-6204
+    - type: postmortems
+      title: Postmortems (Notion)
+      url: https://app.notion.com/p/42fb402b7f6081018c20c537b8e4a631?v=42fb402b7f608161a559000c022ad7ee
     - type: ci
       title: Cloud Build (deploy)
       url: https://console.cloud.google.com/cloud-build/builds?project=etherlink-infra-dev-6204
