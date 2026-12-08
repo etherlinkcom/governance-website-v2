@@ -17,7 +17,9 @@ metadata:
     # Tier 2: the governance website shows stale data if it stops; no funds involved.
     tezos.com/tier: "2"
   links:
-    # No runbook yet.
+    - type: runbook
+      title: Runbook (Infra Error Codes)
+      url: https://app.notion.com/p/42fb402b7f6081b2b27ce39c0984ce59?v=42fb402b7f60819cbeda000c206ea41c
     - type: dashboard
       title: Cloud Run metrics
       url: https://console.cloud.google.com/run/detail/europe-west2/etherlink-governance-v2-indexer/metrics?project=etherlink-infra-dev-6204
