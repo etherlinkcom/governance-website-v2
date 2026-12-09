@@ -26,6 +26,12 @@ metadata:
     - type: postmortems
       title: Postmortems (Notion)
       url: https://app.notion.com/p/42fb402b7f6081018c20c537b8e4a631?v=42fb402b7f608161a559000c022ad7ee
+    - type: alerts
+      title: GCP alert policies (gcp-alerts-infra)
+      url: https://github.com/trilitech/gcp-alerts-infra
+    - type: alerts
+      title: InfraMonitor checks (GovernanceIndexer)
+      url: https://github.com/etherlinkcom/InfraMonitor/tree/master/InfraMonitor/app/GovernanceIndexer
     - type: ci
       title: Cloud Build (deploy)
       url: https://console.cloud.google.com/cloud-build/builds?project=etherlink-infra-dev-6204
