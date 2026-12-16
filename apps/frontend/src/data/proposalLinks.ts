@@ -80,4 +80,9 @@ export const allLinkData: LinkData[] = [
     href: 'https://forum.tezosagora.org/t/announcing-etherlink-8-0-horus-a-new-etherlink-kernel-upgrade-proposal/7241',
     title: 'Announcing Etherlink 8.0 (Horus): a new Etherlink kernel upgrade proposal',
   },
+  {
+    payloadKey: '00313685b93215b8d7a82d938b5b06a50f2e5d5bcd66f681036a28e81f9946aec0',
+    href: 'https://forum.tezosagora.org/t/etherlink-8-1-undisclosed-security-upgrade-via-fast-governance-on-wednesday-december-16th/7298',
+    title: 'Etherlink 8.1 — undisclosed security upgrade via Fast governance on Wednesday, December 16th',
+  },
 ];
