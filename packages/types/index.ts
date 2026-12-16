@@ -13,6 +13,7 @@ export type ContractAndConfig = {
   proposal_quorum: number;
   promotion_quorum: number;
   promotion_supermajority: number;
+  delegation_contract?: string | null; // missing on old contracts, which had no voting on behalf of a baker
   active?: boolean;
 }
 

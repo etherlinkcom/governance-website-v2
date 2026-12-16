@@ -19,3 +19,9 @@ test('listener only handles applied governance transactions', () => {
 
   assert.deepEqual(handled, ['ooApplied']);
 });
+
+test('an error while handling a vote does not stop the listener', async () => {
+  const listener: any = new TzktListener([{ type: 'fast', address: 'KT1Gov', active: true }]);
+  listener.handleVote = async () => { throw new Error('node busy'); };
+  await listener.handleContractFunction({ hash: 'oo', id: 1, target: { address: 'KT1Gov' } }, 'vote');
+});

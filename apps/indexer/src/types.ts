@@ -19,6 +19,7 @@ export type ContractConfig = {
     started_at_level: string;
     adoption_period_sec: string;
     promotion_supermajority: string;
+    delegation_contract?: string | null;
 };
 
 export type PromotionContext = {

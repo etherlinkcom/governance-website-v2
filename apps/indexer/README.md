@@ -42,7 +42,6 @@ npm run start           # Build and run production server
 - `NETWORK`: `mainnet` uses mainnet contracts; any other value uses testnet contracts
 - `RPC_URL`: Tezos RPC node
 - `TZKT_API_URL`: TzKT API
-- `DELEGATE_VIEW_CONTRACT`: voting rights delegation contract
 - `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`: MySQL database
 - `PORT`: API port (default `8080`)
 
@@ -52,7 +51,7 @@ npm run start           # Build and run production server
 |---|---|
 | **Contract storage** (read via TzKT `/contracts/{address}/storage`) | Contract settings (start level, period length, quorums, upvote limit); period index at a level; winning proposal hash for promotion periods |
 | **TzKT API** | Contract transactions (proposals, upvotes, votes); block dates and levels; Tezos voting periods; baker voting power and alias; live events over SignalR |
-| **Tezos RPC** (`RPC_URL`) | Total voting power at a level; `get_voting_state` view on the governance contract (is this a promotion period?); `list_voters` view on the delegation contract (`DELEGATE_VIEW_CONTRACT`) to find who a voting key votes for |
+| **Tezos RPC** (`RPC_URL`) | Total voting power at a level; `get_voting_state` view on the governance contract (is this a promotion period?); `list_voters` view on the delegation contract (from the governance contract's config) to find who a voting key votes for |
 
 ## Components
 

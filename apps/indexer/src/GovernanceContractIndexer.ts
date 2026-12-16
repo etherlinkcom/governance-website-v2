@@ -15,7 +15,6 @@ export class GovernanceContractIndexer {
 
     tzkt_api_url: string = process.env.TZKT_API_URL || "https://api.tzkt.io/v1";
     rpc_url: string = process.env.RPC_URL || "https://rpc.tzkt.io/mainnet";
-    delegate_view_contract: string =  process.env.DELEGATE_VIEW_CONTRACT || 'KT1Ut6kfrTV9tK967tDYgQPMvy9t578iN7iH';
     cache: LRUCache<any> = new LRUCache();
     database: Database = sharedDatabase;
     tezos: TezosToolkit = new TezosToolkit(this.rpc_url);
@@ -67,6 +66,7 @@ export class GovernanceContractIndexer {
             proposal_quorum: Number(contract_config.proposal_quorum),
             promotion_quorum: Number(contract_config.promotion_quorum),
             promotion_supermajority: Number(contract_config.promotion_supermajority),
+            delegation_contract: contract_config.delegation_contract,
             active: contract.active || false,
         }
 
@@ -103,28 +103,33 @@ export class GovernanceContractIndexer {
         })
     }
 
-    public async getDelegatesForAddress(address: string, level: number): Promise<string[]> {
-        logger.info(`[GovernanceContractIndexer] getDelegatesForAddress(${address}, ${level})`);
-        try {
-            const rpc_client = new HistoricalRpcClient(this.rpc_url, level);
-            const tezos_toolkit = new TezosToolkit(rpc_client);
-            const contract = await tezos_toolkit.contract.at(this.delegate_view_contract);
-            const view = contract.contractViews.list_voters({
-                0: address,
-                1: null
-            });
-
-            return await view.executeView({ viewCaller: address });
-        } catch (error) {
-            logger.warn(`[GovernanceContractIndexer] Error fetching delegates for address ${address} at level ${level}: ${error}`);
-            return [];
+    // Bakers that `address` votes for at `level`. Throws if the lookup keeps failing: returning [] would silently drop their votes.
+    public async getDelegatesForAddress(address: string, level: number, delegation_contract: string): Promise<string[]> {
+        logger.info(`[GovernanceContractIndexer] getDelegatesForAddress(${address}, ${level}, ${delegation_contract})`);
+        const maxAttempts = 4;
+        for (let attempt = 1; ; attempt++) {
+            try {
+                const tezos_toolkit = new TezosToolkit(new HistoricalRpcClient(this.rpc_url, level));
+                const contract = await tezos_toolkit.contract.at(delegation_contract);
+                const view = contract.contractViews.list_voters({
+                    0: address,
+                    1: null
+                });
+                // viewCaller must be a contract: nodes reject wallet addresses since Octez v26.
+                return await view.executeView({ viewCaller: delegation_contract });
+            } catch (error) {
+                if (attempt === maxAttempts) throw error;
+                const delay = Math.pow(2, attempt) * 1000;
+                logger.warn(`[GovernanceContractIndexer] Error fetching delegates for address ${address} at level ${level}, retrying after ${delay}ms: ${error}`);
+                await this.sleep(delay);
+            }
         }
     }
 
-    public async getVotersForAddress(address: string, level: number, global_voting_index: number): Promise<Voter[]> {
-        logger.info(`[GovernanceContractIndexer] getVotersForAddress(${address}, ${level}, ${global_voting_index})`);
+    public async getVotersForAddress(address: string, level: number, global_voting_index: number, delegation_contract?: string | null): Promise<Voter[]> {
+        logger.info(`[GovernanceContractIndexer] getVotersForAddress(${address}, ${level}, ${global_voting_index}, ${delegation_contract})`);
         try {
-            const cacheKey = `delegates_${address}_${global_voting_index}`;
+            const cacheKey = `delegates_${address}_${level}_${delegation_contract}`;
             if (this.cache) {
                 const cached = this.cache.get(cacheKey);
                 if (cached) return cached;
@@ -132,7 +137,7 @@ export class GovernanceContractIndexer {
 
             const voters: string[] = [address];
             const all_votes: Voter[] = [];
-            const delegates: string[] = await this.getDelegatesForAddress(address, level);
+            const delegates: string[] = delegation_contract ? await this.getDelegatesForAddress(address, level, delegation_contract) : [];
             logger.info(`[GovernanceContractIndexer] Delegates for address ${address} at level ${level}: ${delegates.length} found`);
 
             voters.push(...delegates)
@@ -214,20 +219,16 @@ export class GovernanceContractIndexer {
 
     public async getVotingPowerForAddress(address: string, global_voting_index: number): Promise<Voter | undefined> {
         logger.info(`[GovernanceContractIndexer] getVotingPowerForAddress(${address}, ${global_voting_index})`);
-        try {
-            const data = await this.fetchJson<{ delegate: { address: string, alias: string | undefined }; votingPower: number }>(
-                `${this.tzkt_api_url}/voting/periods/${global_voting_index}/voters/${address}`
-            );
-            if (!data) return undefined;
+        const data = await this.fetchJson<{ delegate: { address: string, alias: string | undefined }; votingPower: number }>(
+            `${this.tzkt_api_url}/voting/periods/${global_voting_index}/voters/${address}`
+        );
+        if (!data) return undefined; // not a baker
 
-            return {
-                address: data.delegate.address,
-                alias: data.delegate.alias,
-                votingPower: data.votingPower
-            };
-        } catch (error) {
-            logger.warn(`Error fetching voting power for address ${address} at global_voting_index ${global_voting_index}: ${error}`);
-        }
+        return {
+            address: data.delegate.address,
+            alias: data.delegate.alias,
+            votingPower: data.votingPower
+        };
     }
 
     public async getPromotionHashAtPromotionLevel(contract_address: string, promotion_end_level: number, promotion_period_index: number): Promise<string | undefined> {
@@ -394,7 +395,7 @@ export class GovernanceContractIndexer {
         periods[period_index].proposal_hashes.push(proposal_hash);
 
         const global_voting_index: number = await this.getGlobalVotingPeriodIndex(entry.level, entry.level + 1);
-        const delegates: Voter[] = await this.getVotersForAddress(entry.sender.address, entry.level, global_voting_index);
+        const delegates: Voter[] = await this.getVotersForAddress(entry.sender.address, entry.level, global_voting_index, contract_and_config.delegation_contract);
 
         let voting_power: number = 0;
         for (let i = 0; i < delegates.length; i++) {
@@ -456,7 +457,7 @@ export class GovernanceContractIndexer {
     ) {
         const period_index: number = Number((await this.getContractStorageAtLevel(contract_and_config.contract_address, entry.level)).voting_context.period_index);
         const global_voting_index: number = await this.getGlobalVotingPeriodIndex(entry.level, entry.level + 1);
-        const delegates: Voter[] = await this.getVotersForAddress(entry.sender.address, entry.level, global_voting_index);
+        const delegates: Voter[] = await this.getVotersForAddress(entry.sender.address, entry.level, global_voting_index, contract_and_config.delegation_contract);
         const proposal_hash = entry.parameter!.value;
 
         for (let i = 0; i < delegates.length; i++) {
@@ -481,7 +482,7 @@ export class GovernanceContractIndexer {
         promotions_hash_to_promotion: Record<any, Promotion>
     ) {
         const global_voting_index: number = await this.getGlobalVotingPeriodIndex(entry.level, entry.level + 1);
-        const delegates: Voter[] = await this.getVotersForAddress(entry.sender.address, entry.level, global_voting_index);
+        const delegates: Voter[] = await this.getVotersForAddress(entry.sender.address, entry.level, global_voting_index, contract_and_config.delegation_contract);
         const contract_storage_at_level: TzktContractStorage = await this.getContractStorageAtLevel(contract_and_config.contract_address, entry.level);
         const period_index: number = Number(contract_storage_at_level.voting_context.period_index);
         const promotion_hash = await this.getPromotionHashAtPromotionLevel(

@@ -90,6 +90,7 @@ export class TzktListener {
         proposal_quorum: Number(on_chain_config.proposal_quorum),
         promotion_quorum: Number(on_chain_config.promotion_quorum),
         promotion_supermajority: Number(on_chain_config.promotion_supermajority),
+        delegation_contract: on_chain_config.delegation_contract,
         active: contract.active,
         governance_type: contract.type
       } as ContractAndConfig;
@@ -122,20 +123,25 @@ export class TzktListener {
     if (this.trackedFunctions.includes(entrypoint)) this.handleContractFunction(transaction_event, entrypoint);
   }
 
-  private handleContractFunction(transaction_event: TzktTransactionEvent, entrypoint: string): void {
+  private async handleContractFunction(transaction_event: TzktTransactionEvent, entrypoint: string): Promise<void> {
     logger.info(`[TzktListener] handleContractFunction(contract=${transaction_event.target.address}, id=${transaction_event.id}, fn=${entrypoint})`);
-    switch (entrypoint) {
-      case 'new_proposal':
-        this.handleNewProposal(transaction_event);
-        break;
-      case 'upvote_proposal':
-        this.handleUpvoteProposal(transaction_event);
-        break;
-      case 'vote':
-        this.handleVote(transaction_event);
-        break;
-      default:
-        logger.warn(`[TzktListener] Untracked function: ${entrypoint}`);
+    try {
+      switch (entrypoint) {
+        case 'new_proposal':
+          await this.handleNewProposal(transaction_event);
+          break;
+        case 'upvote_proposal':
+          await this.handleUpvoteProposal(transaction_event);
+          break;
+        case 'vote':
+          await this.handleVote(transaction_event);
+          break;
+        default:
+          logger.warn(`[TzktListener] Untracked function: ${entrypoint}`);
+      }
+    } catch (error) {
+      // An uncaught error here would stop the process. The 10-minute /index-active run saves what was missed.
+      logger.error(`[TzktListener] Failed to handle ${entrypoint} ${transaction_event.hash}: ${error}`);
     }
   }
 
@@ -161,7 +167,7 @@ export class TzktListener {
     logger.info(`[TzktListener] new_proposal at ${transaction_event.target.address} level=${level} period=${period_index} hash=${proposal_hash}`);
     const global_voting_index: number = await this.governance_contract_indexer.getGlobalVotingPeriodIndex(level, level + 1);
     const delegates: Voter[] = await this.governance_contract_indexer.getVotersForAddress(
-      transaction_event.sender.address, level, global_voting_index
+      transaction_event.sender.address, level, global_voting_index, contract_config.delegation_contract
     );
 
     const proposal: Proposal = {
@@ -253,7 +259,7 @@ export class TzktListener {
 
     const period_index: number = Math.floor(level_difference / period_length);
     const global_voting_index: number = await this.governance_contract_indexer.getGlobalVotingPeriodIndex(level, level + 1);
-    const delegates: Voter[] = await this.governance_contract_indexer.getVotersForAddress(transaction_event.sender.address, level, global_voting_index);
+    const delegates: Voter[] = await this.governance_contract_indexer.getVotersForAddress(transaction_event.sender.address, level, global_voting_index, contract_config.delegation_contract);
 
     const upvotes: Upvote[] = [];
     for (const delegate of delegates) {
@@ -294,7 +300,7 @@ export class TzktListener {
     const promotion_period_index: number = Math.floor(level_difference / period_length);
 
     const global_voting_index: number = await this.governance_contract_indexer.getGlobalVotingPeriodIndex(level, level + 1);
-    const delegates: Voter[] = await this.governance_contract_indexer.getVotersForAddress(transaction_event.sender.address, level, global_voting_index);
+    const delegates: Voter[] = await this.governance_contract_indexer.getVotersForAddress(transaction_event.sender.address, level, global_voting_index, contract_config.delegation_contract);
     const winning_candidate: string = transaction_event.storage?.voting_context?.period?.promotion?.winner_candidate;
 
     const votes: Vote[] = [];
