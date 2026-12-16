@@ -255,6 +255,14 @@ export class GovernanceContractIndexer {
                 got ${expected_index}
             `);
         }
+
+        // During a proposal period winner_candidate is only the most upvoted proposal so far.
+        // It moves to promotion only if it meets the quorum (same check as the contract).
+        if (period.proposal) {
+            const upvotes = BigInt(data.config.scale) * BigInt(period.proposal.max_upvotes_voting_power ?? 0);
+            const required = BigInt(data.config.proposal_quorum) * BigInt(period.proposal.total_voting_power);
+            if (upvotes < required) return undefined;
+        }
         return winner_candidate || undefined;
     }
 
