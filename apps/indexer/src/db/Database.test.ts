@@ -36,3 +36,15 @@ test('deactivateContracts switches off the given contracts', async () => {
   assert.equal(await db.deactivateContracts([]), 0);
   assert.equal(calls.length, 1);
 });
+
+// A re-scan that started before a vote used to finish after the listener and put the older totals back.
+test('saving a promotion never lowers its totals', async () => {
+  const database: any = new Database();
+  let sql = '';
+  database.upsert = async (query: string) => { sql = query; };
+  await database.upsertPromotion({});
+
+  for (const column of ['yea', 'nay', 'pass', 'total'].map((name) => `${name}_voting_power`)) {
+    assert.ok(sql.includes(`${column} = GREATEST(${column}, VALUES(${column}))`), column);
+  }
+});
