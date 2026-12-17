@@ -71,3 +71,27 @@ test('a failed delegate lookup throws instead of saving only part of the votes',
   // Old contracts have no delegation contract, so there is nothing to look up.
   assert.deepEqual(await indexer.getVotersForAddress('tz1', 5, 1, undefined), [{ address: 'tz1', votingPower: 1, alias: undefined }]);
 });
+
+// The rebuild looked up the winner one period too late and crashed when a new proposal was already there.
+test('backfill handles a failed proposal followed by a new proposal', async () => {
+  const indexer: any = new GovernanceContractIndexer();
+  // Period 0 (levels 0-9): proposal "aa" misses quorum. Period 1 (levels 10-19): proposal "bb" meets it.
+  indexer.getContractStorageAtLevel = async (_address: string, level: number) => ({
+    config: { scale: '100', proposal_quorum: '5' },
+    voting_context: level < 10
+      ? { period_index: '0', period: { proposal: { winner_candidate: 'aa', max_upvotes_voting_power: '1', total_voting_power: '100' } } }
+      : { period_index: '1', period: { proposal: { winner_candidate: 'bb', max_upvotes_voting_power: '50', total_voting_power: '100' } } },
+  });
+  indexer.fetchJson = async (_url: string, params: { level: string }) => indexer.getContractStorageAtLevel('', Number(params.level));
+  indexer.getGlobalVotingPeriodIndex = async () => 1;
+  indexer.getVotersForAddress = async () => [{ address: 'tz1', votingPower: 1 }];
+  const periods: any = { 0: { level_end: 9 }, 1: { level_end: 19 }, 2: { level_end: 29 } };
+  const proposal = (level: number, value: string) => ({ level, sender: { address: 'tz1' }, parameter: { entrypoint: 'new_proposal', value } });
+
+  const { promotions } = await indexer.createProposalsPromotionsVotesAndUpvotes(
+    { contract_address: 'KT1Gov', active: false }, periods, [proposal(5, 'aa'), proposal(15, 'bb')]
+  );
+
+  assert.deepEqual(promotions.map((p: any) => [p.contract_period_index, p.proposal_hash]), [[2, 'bb']]);
+  assert.equal(periods[1].promotion_hash, undefined);
+});
