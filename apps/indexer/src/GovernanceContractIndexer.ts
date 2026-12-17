@@ -427,16 +427,13 @@ export class GovernanceContractIndexer {
         const promotion_period_index = period_index + 1;
         if (!periods[promotion_period_index] || periods[promotion_period_index]?.promotion_hash) return;
 
-        const promotion_end_level = periods[period_index + 1].level_end;
+        // Check at the end of the proposal's own period: by the end of the next one, a new proposal may have replaced it.
         const winning_candidate = await this.getPromotionHashAtPromotionLevel(
             contract_and_config.contract_address,
-            promotion_end_level,
+            periods[period_index].level_end,
             promotion_period_index
         );
         if (!winning_candidate) return;
-
-        const promotion_start_time = await this.getDateFromLevel(promotion_end_level);
-        if (!promotion_start_time) return;
 
         periods[promotion_period_index].promotion_hash = winning_candidate;
         promotions_hash_to_promotion[winning_candidate] = {
