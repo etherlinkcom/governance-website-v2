@@ -1,9 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { TezosToolkit } from '@tezos-x/octez.js';
-import { RpcClient } from '@tezos-x/octez.js-rpc';
 import { GovernanceContractIndexer } from './GovernanceContractIndexer';
-import { HistoricalRpcClient } from './utils/HistoricalRpcClient';
 
 // The backfill must only fetch applied transactions, or failed ones get saved as real proposals/votes.
 test('backfill only fetches applied transactions', async () => {
@@ -39,35 +36,30 @@ test('a proposal only becomes a promotion when it meets the quorum', async () =>
   assert.equal(await promotionHash('32746811561540'), '0031'); // exactly 5%
 });
 
-// Nodes reject a wallet as view caller since Octez v26, which dropped every delegated vote.
-test('a vote also counts for the bakers the sender votes for', async (t) => {
-  const callers: string[] = [];
-  const view = { executeView: async ({ viewCaller }: any) => { callers.push(viewCaller); return ['tz1Baker']; } };
-  t.mock.getter(TezosToolkit.prototype, 'contract', () => ({ at: async () => ({ contractViews: { list_voters: () => view } }) }) as any);
+// Delegations change over time, so they must be read at the block of the vote, not the latest one.
+test('a vote also counts for the bakers the sender voted for at that block', async () => {
   const indexer: any = new GovernanceContractIndexer();
-  indexer.fetchJson = async (url: string) => url.endsWith('tz1Baker') ? { delegate: { address: 'tz1Baker' }, votingPower: 7 } : undefined;
+  let lookup: any[] = [];
+  indexer.fetchJson = async (url: string, params: any) => {
+    if (url.includes('/bigmaps/')) { lookup = [url, params]; return [{ value: { tz1Baker: { bool: true, set: null } } }]; }
+    return url.endsWith('tz1Baker') ? { delegate: { address: 'tz1Baker' }, votingPower: 7 } : undefined;
+  };
 
   const voters = await indexer.getVotersForAddress('tz1Sender', 5, 1, 'KT1Delegation');
   assert.deepEqual(voters.map((v: any) => [v.address, v.votingPower]), [['tz1Baker', 7]]);
-  assert.deepEqual(callers, ['KT1Delegation']);
-});
-
-// The latest block has today's delegations, not the ones at the time of the vote.
-test('delegates are looked up at the block of the vote', async (t) => {
-  const run = t.mock.method(RpcClient.prototype, 'runScriptView', async () => ({ data: [] }) as any);
-  await new HistoricalRpcClient('http://node', 123).runScriptView({} as any);
-  assert.deepEqual(run.mock.calls[0].arguments[1], { block: '123' });
+  assert.ok(lookup[0].endsWith('/contracts/KT1Delegation/bigmaps/voting_delegations/historical_keys/5'));
+  assert.deepEqual(lookup[1], { key: 'tz1Sender', active: 'true' });
 });
 
 test('a failed delegate lookup throws instead of saving only part of the votes', async () => {
   const indexer: any = new GovernanceContractIndexer();
-  indexer.rpc_url = 'http://127.0.0.1:1'; // nothing listens here
+  indexer.tzkt_api_url = 'http://127.0.0.1:1'; // nothing listens here
   let retries = 0;
   indexer.sleep = async () => { retries++; };
   indexer.getVotingPowerForAddress = async (address: string) => ({ address, votingPower: 1 });
 
   await assert.rejects(indexer.getVotersForAddress('tz1', 5, 1, 'KT1Ut6kfrTV9tK967tDYgQPMvy9t578iN7iH'));
-  assert.equal(retries, 3);
+  assert.equal(retries, 4);
   // Old contracts have no delegation contract, so there is nothing to look up.
   assert.deepEqual(await indexer.getVotersForAddress('tz1', 5, 1, undefined), [{ address: 'tz1', votingPower: 1, alias: undefined }]);
 });

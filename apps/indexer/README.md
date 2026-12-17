@@ -50,8 +50,8 @@ npm run start           # Build and run production server
 | Source | What the indexer gets |
 |---|---|
 | **Contract storage** (read via TzKT `/contracts/{address}/storage`) | Contract settings (start level, period length, quorums, upvote limit); period index at a level; winning proposal hash for promotion periods |
-| **TzKT API** | Contract transactions (proposals, upvotes, votes); block dates and levels; Tezos voting periods; baker voting power and alias; live events over SignalR |
-| **Tezos RPC** (`RPC_URL`) | Total voting power at a level; `get_voting_state` view on the governance contract (is this a promotion period?); `list_voters` view on the delegation contract (from the governance contract's config) to find who a voting key votes for |
+| **TzKT API** | Contract transactions (proposals, upvotes, votes); block dates and levels; Tezos voting periods; baker voting power and alias; who a voting key votes for at a level (`voting_delegations` in the delegation contract, from the governance contract's config); live events over SignalR |
+| **Tezos RPC** (`RPC_URL`) | Total voting power at a level; `get_voting_state` view on the governance contract (is this a promotion period?) |
 
 ## Components
 
@@ -91,10 +91,10 @@ flowchart LR
    - Block dates and levels
    - Tezos voting periods
    - Baker voting power and alias
+   - `voting_delegations` in the delegation contract (who a voting key votes for)
 5. The indexer reads from the Tezos RPC:
    - Total voting power at a level
    - `get_voting_state` view on the governance contract (is this a promotion period?)
-   - `list_voters` view on the delegation contract (who a voting key votes for)
 6. TzKT pushes new blocks and contract transactions to the listener over SignalR.
 7. The listener reuses the indexer's lookups (voting power, voters, period index) to build each record.
 8. The indexer saves periods, proposals, promotions, upvotes and votes.
