@@ -4,7 +4,6 @@ import {logger} from './utils/logger'
 import { LRUCache } from "./utils/LRUCache";
 
 import { Contract as TaquitoContract, TezosToolkit } from '@tezos-x/octez.js';
-import { HistoricalRpcClient } from "./utils/HistoricalRpcClient";
 import { Database, sharedDatabase } from "./db/Database";
 
 type PeriodIndexToPeriod = {
@@ -104,26 +103,16 @@ export class GovernanceContractIndexer {
     }
 
     // Bakers that `address` votes for at `level`. Throws if the lookup keeps failing: returning [] would silently drop their votes.
+    // Same answer as the contract's `list_voters(address, None)` view, but read from TzKT because public nodes are often too busy to run it.
+    // ponytail: like that view, counts a delegation even if it is limited to certain contracts (none are today); check the value's `bool`/`set` if that changes.
     public async getDelegatesForAddress(address: string, level: number, delegation_contract: string): Promise<string[]> {
         logger.info(`[GovernanceContractIndexer] getDelegatesForAddress(${address}, ${level}, ${delegation_contract})`);
-        const maxAttempts = 4;
-        for (let attempt = 1; ; attempt++) {
-            try {
-                const tezos_toolkit = new TezosToolkit(new HistoricalRpcClient(this.rpc_url, level));
-                const contract = await tezos_toolkit.contract.at(delegation_contract);
-                const view = contract.contractViews.list_voters({
-                    0: address,
-                    1: null
-                });
-                // viewCaller must be a contract: nodes reject wallet addresses since Octez v26.
-                return await view.executeView({ viewCaller: delegation_contract });
-            } catch (error) {
-                if (attempt === maxAttempts) throw error;
-                const delay = Math.pow(2, attempt) * 1000;
-                logger.warn(`[GovernanceContractIndexer] Error fetching delegates for address ${address} at level ${level}, retrying after ${delay}ms: ${error}`);
-                await this.sleep(delay);
-            }
-        }
+        const entries = await this.fetchJson<{ value: Record<string, unknown> }[]>(
+            `${this.tzkt_api_url}/contracts/${delegation_contract}/bigmaps/voting_delegations/historical_keys/${level}`,
+            { key: address, active: 'true' }
+        );
+        if (!entries) throw new Error(`No voting delegations found for contract ${delegation_contract}`);
+        return entries.flatMap(({ value }) => Object.keys(value));
     }
 
     public async getVotersForAddress(address: string, level: number, global_voting_index: number, delegation_contract?: string | null): Promise<Voter[]> {
