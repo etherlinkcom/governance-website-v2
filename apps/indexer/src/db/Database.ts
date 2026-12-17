@@ -245,6 +245,8 @@ export class Database {
     }
   }
 
+  // Totals only grow during a period. GREATEST stops a slow re-scan from replacing the listener's newer totals with older ones.
+  // ponytail: if a rollback drops a vote, its power stays in the total; rollback handling would have to lower it.
   async upsertPromotion(promotion: Promotion): Promise<void> {
     try {
 
@@ -270,10 +272,10 @@ export class Database {
       )
        VALUES (?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
-         yea_voting_power = VALUES(yea_voting_power),
-         nay_voting_power = VALUES(nay_voting_power),
-         pass_voting_power = VALUES(pass_voting_power),
-         total_voting_power = VALUES(total_voting_power),
+         yea_voting_power = GREATEST(yea_voting_power, VALUES(yea_voting_power)),
+         nay_voting_power = GREATEST(nay_voting_power, VALUES(nay_voting_power)),
+         pass_voting_power = GREATEST(pass_voting_power, VALUES(pass_voting_power)),
+         total_voting_power = GREATEST(total_voting_power, VALUES(total_voting_power)),
          updated_at = CURRENT_TIMESTAMP`,
       this.sanitizeValues(values)
     );
