@@ -14,8 +14,12 @@ export class TzktListener {
   private readonly trackedFunctions: string[] = ['new_proposal', 'upvote_proposal', 'vote'];
   private readonly eventsUrl: string = process.env.TZKT_API_URL + '/ws';
   public lastHeadAt: Date | null = null;
+  public startedAt: Date | null = null;
+  private stopping: boolean = false;
+  private handling_block: boolean = false;
 
-  constructor(contracts: Contract[]) {
+  // onClosed: the connection closed for good (automatic reconnect gave up). The caller starts a new listener.
+  constructor(contracts: Contract[], private readonly onClosed: (error?: Error) => void = () => {}) {
     logger.info(`[TzktListener] constructor(contracts=${contracts.map(c => c.address).join(',')})`);
     this.contracts = contracts;
   }
@@ -41,7 +45,8 @@ export class TzktListener {
         return;
       }
       logger.info(`[TzktListener] New block received: Level ${head.data.level}`);
-      this.handleBlock(head.data);
+      const level: number = head.data.level;
+      this.handleBlock(head.data).catch(error => logger.error(`[TzktListener] Failed to handle block ${level}: ${error}`));
     });
 
     this.connection.on('operations', (operations_payload: OperationsPayload) => {
@@ -49,17 +54,30 @@ export class TzktListener {
       this.onOperations(operations_payload);
     });
 
-    this.connection.onreconnected(() => {
+    this.connection.onreconnected(async () => {
       logger.info('[TzktListener] Reconnected, re-subscribing...');
-      this.connection.invoke('SubscribeToHead');
-      for (const contract of this.contracts) {
-        this.connection.invoke('SubscribeToOperations', { address: contract.address, types: 'transaction' });
+      try {
+        await this.subscribe();
+      } catch (error) {
+        // Connected but not subscribed would look alive and receive nothing: close it so a new listener is started.
+        logger.error(`[TzktListener] Re-subscribe failed, closing the connection: ${error}`);
+        await this.connection.stop().catch(() => {});
       }
+    });
+
+    this.connection.onclose((error?: Error) => {
+      if (this.stopping) return;
+      logger.error(`[TzktListener] Connection closed: ${error ?? 'no error'}`);
+      this.onClosed(error);
     });
 
     await this.connection.start();
     logger.info('[TzktListener] SignalR connected');
+    await this.subscribe();
+    this.startedAt = new Date();
+  }
 
+  private async subscribe(): Promise<void> {
     await this.connection.invoke('SubscribeToHead');
     logger.info('[TzktListener] Subscribed to head');
 
@@ -74,10 +92,9 @@ export class TzktListener {
     const base_url: string = this.governance_contract_indexer.tzkt_api_url;
 
     await Promise.all(this.contracts.map(async contract => {
-      const url: string = `${base_url}/contracts/${contract.address}/storage/history?limit=1`;
-      logger.info(`[TzktListener] Fetching contract config from ${url}`);
-      const response: Response = await fetch(url);
-      const storage_history: TzktContractStorageHistory[] = (await response.json()) as TzktContractStorageHistory[];
+      const storage_history: TzktContractStorageHistory[] = await this.governance_contract_indexer.fetchJson<TzktContractStorageHistory[]>(
+        `${base_url}/contracts/${contract.address}/storage/history`, { limit: '1' }
+      );
       const on_chain_config: ContractConfig = storage_history[0].value.config;
 
       this.contract_configs[contract.address] = {
@@ -140,7 +157,7 @@ export class TzktListener {
           logger.warn(`[TzktListener] Untracked function: ${entrypoint}`);
       }
     } catch (error) {
-      // An uncaught error here would stop the process. The 10-minute /index-active run saves what was missed.
+      // An uncaught error here would stop the process. The 10-minute re-scan saves what was missed.
       logger.error(`[TzktListener] Failed to handle ${entrypoint} ${transaction_event.hash}: ${error}`);
     }
   }
@@ -348,56 +365,79 @@ export class TzktListener {
 
   private async handleBlock(head_block: { level: number; timestamp: string }): Promise<void> {
     logger.info(`[TzktListener] handleBlock(level=${head_block.level})`);
-
-    for (const contract of this.contracts) {
-      logger.info(`[TzktListener] Checking contract ${contract.address} for new period`);
-      const contract_config: ContractAndConfig | undefined = this.contract_configs[contract.address];
-      if (!contract_config) {
-        logger.error(`[TzktListener] handleBlock—no config for ${contract.address}`);
-        continue;
+    // A slow lookup must not let two blocks save the same period (the second save would wipe new proposal_hashes).
+    if (this.handling_block) return;
+    this.handling_block = true;
+    try {
+      for (const contract of this.contracts) {
+        try {
+          await this.saveNewPeriod(contract.address, head_block.level);
+        } catch (error) {
+          // Retried on the next block; the 10-minute re-scan also saves the period.
+          logger.error(`[TzktListener] Failed to save new period for ${contract.address} at level ${head_block.level}: ${error}`);
+        }
       }
-
-      const confirmation_blocks: number = 3;
-      const { started_at_level, period_length } = contract_config;
-      const level_difference: number = head_block.level - started_at_level;
-
-      if (level_difference < 0 || level_difference % period_length !== confirmation_blocks) {
-        logger.info(`[TzktListener] ${period_length - (level_difference % period_length)} blocks until next period for ${contract.address}`);
-        continue;
-      }
-
-      const period_index: number = (level_difference - confirmation_blocks) / period_length;
-
-      const level_start: number = started_at_level + period_index * period_length;
-      const level_end: number = level_start + period_length - 1;
-      const date_start: Date = new Date(head_block.timestamp);
-      const date_end: Date = await this.governance_contract_indexer.getDateFromLevel(level_end);
-
-      let promotion_hash: string | undefined = undefined;
-      try {
-        promotion_hash = await this.governance_contract_indexer.getPromotionHashAtPromotionLevel(contract.address, level_end, period_index);
-        if (promotion_hash) await this.createPromotion(promotion_hash, period_index, contract.address);
-      } catch (error) {
-        logger.warn(`[TzktListener] No promotion hash found for ${contract.address} at period ${period_index}`);
-      }
-
-      const total_voting_power: number = await this.governance_contract_indexer.getTotalVotingPower(level_start);
-
-      const period_record: Period = {
-        contract_voting_index: period_index,
-        contract_address: contract.address,
-        level_start: level_start,
-        level_end: level_end,
-        date_start: date_start,
-        date_end: date_end,
-        proposal_hashes: [],
-        promotion_hash: promotion_hash,
-        total_voting_power: total_voting_power
-      };
-
-      logger.info(`[TzktListener] New period ${contract.address}-${period_index}: ${JSON.stringify(period_record)}`);
-      await this.database.upsertPeriods([period_record]);
+    } finally {
+      this.handling_block = false;
     }
+  }
+
+  // Saves the current period once it is 3 blocks old. Not only on the 3rd block: that block can be missed (BIN-1421).
+  private async saveNewPeriod(contract_address: string, level: number): Promise<void> {
+    const contract_config: ContractAndConfig | undefined = this.contract_configs[contract_address];
+    if (!contract_config) {
+      logger.error(`[TzktListener] handleBlock—no config for ${contract_address}`);
+      return;
+    }
+
+    const confirmation_blocks: number = 3;
+    const { started_at_level, period_length } = contract_config;
+    const level_difference: number = level - started_at_level;
+    if (level_difference < 0) return;
+
+    const period_index: number = Math.floor(level_difference / period_length);
+    const blocks_into_period: number = level_difference % period_length;
+    if (blocks_into_period < confirmation_blocks) {
+      logger.info(`[TzktListener] ${confirmation_blocks - blocks_into_period} blocks until period ${period_index} is saved for ${contract_address}`);
+      return;
+    }
+    // Already saved by this listener or the re-scan. Saving again would wipe its proposal_hashes.
+    if (await this.database.getPeriod(contract_address, period_index)) return;
+    // The re-scan resumes from the latest saved period: saving this one over a gap would hide the gap for good.
+    if (period_index > 0 && !(await this.database.getPeriod(contract_address, period_index - 1))) {
+      logger.warn(`[TzktListener] Period ${contract_address}-${period_index - 1} not saved yet; leaving period ${period_index} to the re-scan`);
+      return;
+    }
+
+    const level_start: number = started_at_level + period_index * period_length;
+    const level_end: number = level_start + period_length - 1;
+    const date_start: Date = await this.governance_contract_indexer.getDateFromLevel(level_start);
+    const date_end: Date = await this.governance_contract_indexer.getDateFromLevel(level_end);
+
+    let promotion_hash: string | undefined = undefined;
+    try {
+      promotion_hash = await this.governance_contract_indexer.getPromotionHashAtPromotionLevel(contract_address, level_end, period_index);
+      if (promotion_hash) await this.createPromotion(promotion_hash, period_index, contract_address);
+    } catch (error) {
+      logger.warn(`[TzktListener] No promotion hash found for ${contract_address} at period ${period_index}: ${error}`);
+    }
+
+    const total_voting_power: number = await this.governance_contract_indexer.getTotalVotingPower(level_start);
+
+    const period_record: Period = {
+      contract_voting_index: period_index,
+      contract_address: contract_address,
+      level_start: level_start,
+      level_end: level_end,
+      date_start: date_start,
+      date_end: date_end,
+      proposal_hashes: [],
+      promotion_hash: promotion_hash,
+      total_voting_power: total_voting_power
+    };
+
+    logger.info(`[TzktListener] New period ${contract_address}-${period_index}: ${JSON.stringify(period_record)}`);
+    await this.database.upsertPeriods([period_record]);
   }
 
   private async createPromotion(promotion_hash: string, promotion_period_index: number, contract_address: string): Promise<void> {
@@ -419,7 +459,8 @@ export class TzktListener {
 
   public async stop(): Promise<void> {
     logger.info('[TzktListener] stop()');
-    if (this.connection.state === HubConnectionState.Connected) await this.connection.stop();
+    this.stopping = true;
+    if (this.connection && this.connection.state !== HubConnectionState.Disconnected) await this.connection.stop();
     logger.info('[TzktListener] Listener stopped');
   }
 }

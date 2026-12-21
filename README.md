@@ -3,7 +3,7 @@
 This monorepo contains:
 
 - **Frontend**: Next.js app for the Etherlink governance website (`/apps/frontend`)
-- **Indexer**: Express service that indexes Tezos governance data into MySQL (`/apps/indexer`)
+- **Indexer**: always-on worker that indexes Tezos governance data into MySQL (`/apps/indexer`)
 - **Types**: Shared TypeScript types for both apps (`/packages/types`)
 
 ## Structure
@@ -11,7 +11,7 @@ This monorepo contains:
 ```
 /apps
   /frontend      # Next.js frontend (reads governance data from MySQL)
-  /indexer       # Express service that fills MySQL from TzKT / RPC
+  /indexer       # Always-on worker that fills MySQL from TzKT / RPC
 /packages
   /types         # Shared TypeScript types (@trilitech/types)
 ```

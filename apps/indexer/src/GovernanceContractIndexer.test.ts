@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { GovernanceContractIndexer } from './GovernanceContractIndexer';
 
@@ -15,6 +15,20 @@ test('backfill only fetches applied transactions', async () => {
   await assert.rejects(indexer.indexContract({ type: 'fast', address: 'KT1Gov', active: true }), /stop/);
 
   assert.equal(txParams?.status, 'applied');
+});
+
+// A failed re-scan must not leave other contracts still indexing when the next re-scan starts.
+test('indexContracts fails only after every contract has finished', async () => {
+  const indexer: any = new GovernanceContractIndexer();
+  let slow_done = false;
+  indexer.indexContract = async (contract: { address: string }) => {
+    if (contract.address === 'KT1Fail') throw new Error('stop');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    slow_done = true;
+  };
+
+  await assert.rejects(indexer.indexContracts([{ address: 'KT1Fail' }, { address: 'KT1Slow' }]), /stop/);
+  assert.equal(slow_done, true);
 });
 
 // winner_candidate is set even when a proposal misses quorum; that must not become a promotion (period 963, Dec 2026).
@@ -86,4 +100,22 @@ test('backfill handles a failed proposal followed by a new proposal', async () =
 
   assert.deepEqual(promotions.map((p: any) => [p.contract_period_index, p.proposal_hash]), [[2, 'bb']]);
   assert.equal(periods[1].promotion_hash, undefined);
+});
+
+// fetch has no timeout of its own: one hung TzKT request used to hang a whole re-scan.
+test('a request that never answers times out instead of hanging', { timeout: 5000 }, async () => {
+  const indexer: any = new GovernanceContractIndexer();
+  indexer.fetch_timeout_ms = 20;
+  indexer.sleep = async () => {};
+  let calls = 0;
+  const fetch = mock.method(globalThis, 'fetch', (_url: string, init: RequestInit) => {
+    calls++;
+    return new Promise((_resolve, reject) => init.signal?.addEventListener('abort', () => reject(init.signal?.reason)));
+  });
+  try {
+    await assert.rejects(indexer.fetchJson('https://tzkt.invalid/v1/head'), { name: 'TimeoutError' });
+    assert.equal(calls, 5);
+  } finally {
+    fetch.mock.restore();
+  }
 });

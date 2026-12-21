@@ -4,7 +4,7 @@ import {logger} from './utils/logger'
 import { LRUCache } from "./utils/LRUCache";
 
 import { Contract as TaquitoContract, TezosToolkit } from '@tezos-x/octez.js';
-import { Database, sharedDatabase } from "./db/Database";
+import { Database, isQueryTimeout, sharedDatabase } from "./db/Database";
 
 type PeriodIndexToPeriod = {
     [period_index: number]: Period
@@ -17,6 +17,7 @@ export class GovernanceContractIndexer {
     cache: LRUCache<any> = new LRUCache();
     database: Database = sharedDatabase;
     tezos: TezosToolkit = new TezosToolkit(this.rpc_url);
+    fetch_timeout_ms: number = 30_000; // per attempt; fetch has no timeout of its own
 
     constructor() {}
 
@@ -27,9 +28,12 @@ export class GovernanceContractIndexer {
     }
 
 
-    public async indexContracts(contracts: Contract[], indexFromStart: boolean = false): Promise<void[]> {
+    // Waits for every contract before throwing, so a failed re-scan leaves nothing running into the next one.
+    public async indexContracts(contracts: Contract[], indexFromStart: boolean = false): Promise<void> {
         logger.info(`[GovernanceContractIndexer] indexContracts(${contracts.length} contracts)`);
-        return Promise.all(contracts.map(contract => this.indexContract(contract, indexFromStart)));
+        const results = await Promise.allSettled(contracts.map(contract => this.indexContract(contract, indexFromStart)));
+        const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+        if (failed) throw failed.reason;
     }
 
     public async indexContract(contract: Contract, indexFromStart: boolean = false): Promise<void> {
@@ -531,7 +535,7 @@ export class GovernanceContractIndexer {
             try {
                 logger.info(`[GovernanceContractIndexer] Fetching URL (attempt ${attempt}): ${url}`);
 
-                const res = await fetch(url, fetchParams);
+                const res = await fetch(url, { ...fetchParams, signal: AbortSignal.timeout(this.fetch_timeout_ms) });
                 if (res.status === 204) return undefined as unknown as T;
                 if (res.status === 404) return undefined as unknown as T;
 
@@ -591,6 +595,7 @@ export class GovernanceContractIndexer {
 
             logger.info('[GovernanceContractIndexer] Successfully saved all data to database');
         } catch (error) {
+            if (isQueryTimeout(error)) throw error; // let the re-scan fail and run again next time
             logger.error(`[GovernanceContractIndexer] Error saving to database: ${error}`);
         }
     }
