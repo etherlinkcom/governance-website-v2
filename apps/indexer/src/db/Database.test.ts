@@ -24,9 +24,8 @@ test('idle connections can be released', () => {
 test('deactivateContracts switches off the given contracts', async () => {
   const db: any = new Database();
   const calls: { sql: string; params: string[] }[] = [];
-  db.getPool = async () => ({
-    execute: async (sql: string, params: string[]) => { calls.push({ sql, params }); return [{ affectedRows: 4 }]; },
-  });
+  const execute = async (sql: string, params: string[]) => { calls.push({ sql, params }); return [{ affectedRows: 4 }]; };
+  db.getPool = async () => ({ getConnection: async () => ({ execute, release() {} }) });
 
   assert.equal(await db.deactivateContracts(['KT1A', 'KT1B']), 4);
   assert.match(calls[0].sql, /SET active = 0 WHERE active = 1 AND contract_address IN \(\?, \?\)/);

@@ -1,4 +1,4 @@
-import mysql, { FieldPacket } from 'mysql2/promise';
+import mysql from 'mysql2/promise';
 import fs from 'fs';
 import path from 'path';
 import { logger } from '../utils/logger';
@@ -7,8 +7,16 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
+// Set by Database.run() when a query takes longer than query_timeout_ms.
+export function isQueryTimeout(error: unknown): boolean {
+  return (error as { code?: string } | null)?.code === 'QUERY_TIMEOUT';
+}
+
 export class Database {
   private pool: mysql.Pool | null = null;
+  // Queries here are single-row upserts or LIMIT 1 selects (milliseconds). 60 s is above MySQL's 50 s lock wait,
+  // so a lock wait reports its own error first, and keeps a failed re-scan well inside the 10-min interval.
+  query_timeout_ms: number = 60_000;
   private migrationsDir: string = path.join(process.cwd(), 'src/db/migrations');
   private poolConfig: mysql.ConnectionOptions = {
       host: process.env.DB_HOST!,
@@ -40,7 +48,7 @@ export class Database {
     try {
       if (!this.pool) {
         this.pool = mysql.createPool(this.poolConfig);
-        await this.pool.execute("SET time_zone = '+00:00'");
+        await this.run(this.pool, "SET time_zone = '+00:00'");
         logger.info('[Database] Connected to MySQL database');
       }
     } catch (error) {
@@ -68,7 +76,7 @@ export class Database {
   private async runMigrations(): Promise<void> {
     logger.info('[Database] runMigrations()');
 
-    await this.pool!.execute(`
+    await this.run(this.pool!, `
       CREATE TABLE IF NOT EXISTS migrations (
         id INT NOT NULL PRIMARY KEY,
         name VARCHAR(255) NOT NULL,
@@ -76,7 +84,7 @@ export class Database {
       );
     `);
 
-    const [rows] = await this.pool!.execute('SELECT name FROM migrations ORDER BY id') as any;
+    const rows: any = await this.run(this.pool!, 'SELECT name FROM migrations ORDER BY id');
     const applied = new Set(rows.map((row: any) => row.name));
 
     const files = fs.readdirSync(this.migrationsDir)
@@ -99,11 +107,11 @@ export class Database {
       const statements = sql.split(';').filter(stmt => stmt.trim());
       for (const statement of statements) {
         if (statement.trim()) {
-          await this.pool!.execute(statement);
+          await this.run(this.pool!, statement);
         }
       }
 
-      await this.pool!.execute(
+      await this.run(this.pool!,
         'INSERT INTO migrations (id, name, applied_at) VALUES (?, ?, NOW())',
         [id, file]
       );
@@ -123,6 +131,32 @@ export class Database {
     }
   }
 
+  // Every query goes through here. mysql2's own `timeout` option starts only after the PREPARE step and after any
+  // query queued on the same connection, and leaves the stuck query on a connection it puts back in the pool.
+  private async run(pool: mysql.Pool, sql: string, params?: any[]): Promise<any> {
+    const connection = await pool.getConnection(); // a wait here is bounded: every query holding a connection ends within the limit
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(Object.assign(new Error(`Query timed out after ${this.query_timeout_ms / 1000} s`), { code: 'QUERY_TIMEOUT' })), this.query_timeout_ms);
+    });
+    try {
+      const [result] = await Promise.race([connection.execute(sql, params), timeout]);
+      connection.release();
+      return result;
+    } catch (error) {
+      if (!isQueryTimeout(error)) {
+        connection.release();
+        throw error;
+      }
+      // The query may still be running on this connection. Drop the connection so nothing else waits behind it.
+      connection.destroy();
+      logger.error(`[Database] Query timed out after ${this.query_timeout_ms / 1000} s, connection dropped: ${sql.trim().slice(0, 80)}`);
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async upsert(sql: string, params?: any[]): Promise<{ insertId?: number; affectedRows: number }> {
     logger.info(`[Database] upsert(${sql}, ${params})`);
     const retries = 3;
@@ -133,16 +167,16 @@ export class Database {
           logger.error('[Database] No pool available, skipping upsert.');
           return { affectedRows: 0, insertId: undefined };
         }
-        const [result] = await connection.execute(sql, params) as any;
+        const result: any = await this.run(connection, sql, params);
         return {
           insertId: result.insertId,
           affectedRows: result.affectedRows
         };
       } catch (error) {
+          if (isQueryTimeout(error)) throw error; // the DB is not answering: fail the re-scan, don't wait 3 more times
           logger.error(`[Database] Error executing upsert (attempt ${attempt}): ${error}`);
           logger.info(`[Database] Retrying upsert (attempt ${attempt + 1})...`);
-          await this.close();
-          await this.connect();
+          // No pool close/reconnect: the pool already drops broken connections, and pool.end() waits on every running query.
           await new Promise(res => setTimeout(res, attempt * 1000));
           continue;
       }
@@ -204,6 +238,7 @@ export class Database {
          this.sanitizeValues(values)
     );
   } catch (error) {
+      if (isQueryTimeout(error)) throw error;
       logger.error(`[Database] Error upserting proposal: ${error}`);
     }
   }
@@ -241,6 +276,7 @@ export class Database {
       this.sanitizeValues(values)
     );
   } catch (error) {
+      if (isQueryTimeout(error)) throw error;
       logger.error(`[Database] Error upserting vote: ${error}`);
     }
   }
@@ -280,6 +316,7 @@ export class Database {
       this.sanitizeValues(values)
     );
     } catch (error) {
+      if (isQueryTimeout(error)) throw error;
       logger.error(`[Database] Error upserting promotion: ${error}`);
     }
   }
@@ -308,6 +345,7 @@ export class Database {
       this.sanitizeValues(values)
     );
     } catch (error) {
+      if (isQueryTimeout(error)) throw error;
       logger.error(`[Database] Error upserting upvote: ${error}`);
     }
   }
@@ -358,6 +396,7 @@ export class Database {
       this.sanitizeValues(values)
     );
   } catch (error) {
+      if (isQueryTimeout(error)) throw error;
       logger.error(`[Database] Error upserting contract: ${error}`);
     }
   }
@@ -402,6 +441,7 @@ export class Database {
       this.sanitizeValues(values)
     );
   } catch (error) {
+      if (isQueryTimeout(error)) throw error;
       logger.error(`[Database] Error upserting period: ${error}`);
     }
   }
@@ -464,10 +504,10 @@ export class Database {
           logger.error('[Database] No pool available, skipping getLastProcessedPeriod.');
           return null;
       }
-      const [rows] = await connection.execute(
+      const rows: Period[] = await this.run(connection,
           `SELECT * FROM periods WHERE contract_address = ? ORDER BY contract_voting_index DESC LIMIT 1`,
           [contract_address]
-      ) as [Period[], FieldPacket[]];
+      );
       return rows.length > 0 ? rows[0] : null;
   }
 
@@ -478,10 +518,10 @@ export class Database {
           logger.error('[Database] No pool available, skipping getPeriod.');
           return null;
       }
-      const [rows] = await connection.execute(
+      const rows: Period[] = await this.run(connection,
           `SELECT * FROM periods WHERE contract_address = ? AND contract_voting_index = ?`,
           [contract_address, contract_voting_index]
-      ) as [Period[], FieldPacket[]];
+      );
       return rows.length > 0 ? rows[0] : null;
   }
 }
